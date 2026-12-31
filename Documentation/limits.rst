@@ -19,6 +19,20 @@ Like other Linux filesystems, path component names cannot contain ``/`` or
 NUL. ``/`` is the path separator and NUL terminates userspace strings passed to
 the kernel.
 
+Extended attributes
+-------------------
+
+Each stored extended attribute fits in one key in the xattrs btree. The
+unpacked key and value together can occupy 255 eight-byte words. The key
+header takes 40 bytes and the xattr header takes four, leaving 1,996 bytes
+for the name and value together. This limit applies to each attribute
+independently.
+
+For a ``user.*`` attribute, count the bytes after ``user.`` and omit the
+terminating NUL. The header records the namespace. For example, ``user.a``
+can hold 1,995 bytes. Setting a larger value returns ``ERANGE`` and leaves
+any previous value intact.
+
 Regular file size
 -----------------
 
