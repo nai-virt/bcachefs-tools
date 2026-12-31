@@ -47,4 +47,5 @@ Future design
    :maxdepth: 1
 
    future/idle_work
+   future/large_xattrs
    future/lseek_error_extents
