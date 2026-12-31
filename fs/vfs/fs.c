@@ -1427,7 +1427,11 @@ static int bch2_setattr_nonsize_trans(struct btree_trans *trans,
 	try(bch2_inode_write(trans, &inode_iter, &inode_u));
 	try(bch2_trans_commit(trans, NULL, NULL, BCH_TRANS_COMMIT_no_enospc));
 
-	bch2_inode_update_after_write(trans, inode, &inode_u, attr->ia_valid);
+	unsigned int fields = attr->ia_valid;
+
+	if (is_mgtime(&inode->v))
+		fields &= ~(ATTR_ATIME|ATTR_MTIME|ATTR_CTIME);
+	bch2_inode_update_after_write(trans, inode, &inode_u, fields);
 
 	if (acl) {
 		set_cached_acl(&inode->v, ACL_TYPE_ACCESS, acl);
@@ -1474,6 +1478,19 @@ int bch2_setattr_nonsize(struct mnt_idmap *idmap,
 		 * it had room.
 		 */
 		bch2_fs_quota_transfer(c, inode, old_qid, ~0, KEY_TYPE_QUOTA_NOCHECK);
+
+	/*
+	 * Only advance the VFS clock after commit. Persist the final
+	 * timestamps through write_inode, as for a buffered write.
+	 */
+	if (!ret && is_mgtime(&inode->v) &&
+	    (attr->ia_valid & (ATTR_ATIME|ATTR_MTIME|ATTR_CTIME))) {
+		struct iattr times = *attr;
+
+		times.ia_valid &= ~(ATTR_MODE|ATTR_UID|ATTR_GID|ATTR_SIZE);
+		setattr_copy(idmap, &inode->v, &times);
+		mark_inode_dirty_sync(&inode->v);
+	}
 	return ret;
 }
 
@@ -1483,24 +1500,12 @@ static int bch2_getattr(struct mnt_idmap *idmap,
 {
 	struct bch_inode_info *inode = to_bch_ei(d_inode(path->dentry));
 	struct bch_fs *c = inode->v.i_sb->s_fs_info;
-	vfsuid_t vfsuid = i_uid_into_vfsuid(idmap, &inode->v);
-	vfsgid_t vfsgid = i_gid_into_vfsgid(idmap, &inode->v);
 
-	stat->dev	= inode->v.i_sb->s_dev;
-	stat->ino	= inode_inum(inode).inum;
-	stat->mode	= inode->v.i_mode;
-	stat->nlink	= inode->v.i_nlink;
-	stat->uid	= vfsuid_into_kuid(vfsuid);
-	stat->gid	= vfsgid_into_kgid(vfsgid);
-	stat->rdev	= inode->v.i_rdev;
-	stat->size	= i_size_read(&inode->v);
+	generic_fillattr(idmap, request_mask, &inode->v, stat);
+	stat->ino = inode_inum(inode).inum;
+	stat->blksize = block_bytes(c);
 	if (!stat->size && S_ISDIR(inode->v.i_mode))
 		stat->size = block_bytes(c);
-	stat->atime	= inode_get_atime(&inode->v);
-	stat->mtime	= inode_get_mtime(&inode->v);
-	stat->ctime	= inode_get_ctime(&inode->v);
-	stat->blksize	= block_bytes(c);
-	stat->blocks	= inode->v.i_blocks;
 
 	stat->subvol	= inode_inum(inode).subvol;
 	stat->result_mask |= STATX_SUBVOL;
@@ -2344,8 +2349,9 @@ static int bch2_vfs_write_inode(struct inode *vinode,
 
 	guard(mutex)(&inode->ei_update_lock);
 
-	int ret = bch2_write_inode(c, inode, inode_update_times_fn, NULL,
-				   ATTR_ATIME|ATTR_MTIME|ATTR_CTIME);
+	/* Replaying the VFS snapshot would clear the ctime query marker. */
+	unsigned int fields = is_mgtime(vinode) ? 0 : ATTR_ATIME|ATTR_MTIME|ATTR_CTIME;
+	int ret = bch2_write_inode(c, inode, inode_update_times_fn, NULL, fields);
 
 	return bch2_err_class(ret);
 }
@@ -3351,6 +3357,10 @@ int bch2_fs_vfs_init_rw(struct bch_fs *c)
 	return 0;
 }
 
+static bool mgtime;
+module_param(mgtime, bool, 0444);
+MODULE_PARM_DESC(mgtime, "Use VFS multigrain timestamps (experimental)");
+
 static struct file_system_type bcache_fs_type = {
 	.owner			= THIS_MODULE,
 	.name			= "bcachefs",
@@ -3375,6 +3385,9 @@ int __init bch2_vfs_init(void)
 				      SLAB_ACCOUNT);
 	if (!bch2_inode_cache)
 		goto err;
+
+	if (mgtime)
+		bcache_fs_type.fs_flags |= FS_MGTIME;
 
 	ret = register_filesystem(&bcache_fs_type);
 	if (ret)
