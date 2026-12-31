@@ -71,6 +71,8 @@ pub(crate) fn format_cmd(cmd: FormatCmd) -> Command {
 
     let cmd_args = match cmd {
         FormatCmd::Format => vec![
+            long_arg("experimental_large_xattrs").action(ArgAction::SetTrue).conflicts_with("version")
+                .help("Allow 64 KiB user xattrs (experimental incompatible format, disposable images only)"),
             long_arg("source").value_name("path")
                 .help("Initialize the bcachefs filesystem from this root directory"),
             long_arg("no_initialize").action(ArgAction::SetTrue).conflicts_with("source")
@@ -152,6 +154,7 @@ pub(crate) struct FormatConfig {
     force:                    bool,
     pub(crate) verbosity:     u32,
     initialize:               bool,
+    large_xattrs:             bool,
     pub(crate) keep_alloc:    bool,
     encrypted:                bool,
     no_passphrase:            bool,
@@ -187,6 +190,7 @@ impl FormatConfig {
             encrypted:       self.encrypted,
             passphrase,
             no_sb_at_end:    false,
+            large_xattrs:    self.large_xattrs,
         }
     }
 }
@@ -325,6 +329,7 @@ pub(crate) fn parse_format_args(cmd: FormatCmd, m: &ArgMatches) -> Result<Format
         force:           m.get_flag("force"),
         verbosity:       if m.get_flag("quiet") { 0 } else { 1 + m.get_count("v") as u32 },
         initialize:      !(cmd == FormatCmd::Format && m.get_flag("no_initialize")),
+        large_xattrs:    cmd == FormatCmd::Format && m.get_flag("experimental_large_xattrs"),
         keep_alloc:      cmd == FormatCmd::Image && m.get_flag("keep_alloc"),
         encrypted:       m.get_flag("encrypted"),
         no_passphrase:   m.get_flag("no_passphrase"),

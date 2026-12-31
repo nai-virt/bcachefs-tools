@@ -36,6 +36,7 @@ pub struct FormatOpts<'a> {
     /// Encrypted without one, the key's stored as it is.
     pub passphrase:      Option<&'a Passphrase>,
     pub no_sb_at_end:    bool,
+    pub large_xattrs:    bool,
 }
 
 /// Device options for formatting — Rust replacement for C struct dev_opts.
@@ -188,6 +189,10 @@ pub fn format(
     });
     fs_opts.set_btree_node_size(btree_node_size);
 
+    if opts.large_xattrs && btree_node_size < bcachefs_kernel::format::LARGE_XATTR_MIN_NODE_SIZE {
+        die("experimental_large_xattrs requires a btree node size of at least 256 KiB");
+    }
+
     if btree_node_size <= block_size as u32 {
         die(&format!(
             "btree node size ({}) must be greater than block size ({})",
@@ -214,6 +219,10 @@ pub fn format(
 
     if opts.version > MetadataVersion::disk_accounting_big_endian {
         sb.sb_mut().features |= SbFeatures::ALL;
+    }
+
+    if opts.large_xattrs {
+        sb.sb_mut().features |= SbFeatures::large_xattrs;
     }
 
     // Internal UUID (different from user_uuid)
