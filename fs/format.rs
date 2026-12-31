@@ -1542,6 +1542,9 @@ pub struct SbFlags6 {
 }
 
 
+/// Keep a maximum-size xattr update, including its keys, below half a leaf.
+pub const LARGE_XATTR_MIN_NODE_SIZE: u32 = 256 << 10;
+
 impl SbFeatures {
     pub const ALWAYS: Self = Self::new_extent_overwrite
         .union(Self::extents_above_btree_updates)
@@ -1591,6 +1594,8 @@ pub enum SbFeature {
     no_alloc_info = 21,
     small_image = 22,
     no_default_sb = 23,
+    /// Experimental, for disposable test images only.
+    large_xattrs = 63,
 }
 
 #[stable_enum(open)]

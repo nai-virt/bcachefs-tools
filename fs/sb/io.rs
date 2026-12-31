@@ -571,6 +571,10 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &OptsGiven, read_offset: u64,
                    "Filesystem has incompatible version {}, current version {current}", sb.version.get())?;
     }
 
+    sb_err_on!(out, sb.features.contains(SbFeatures::large_xattrs) &&
+                    u32::from(sb.btree_node_size()) < crate::format::LARGE_XATTR_MIN_NODE_SIZE >> 9,
+               invalid_sb_features, "large_xattrs requires btree nodes of at least 256 KiB")?;
+
     sb_err_on!(out, sb.user_uuid.b == [0; 16], invalid_sb_uuid, "Bad user UUID (got zeroes)")?;
     sb_err_on!(out, sb.uuid.b == [0; 16], invalid_sb_uuid, "Bad internal UUID (got zeroes)")?;
     sb_err_on!(out, !write && sb.offset.get() != read_offset, invalid_sb_offset,

@@ -13,6 +13,8 @@ pub enum XattrType {
     POSIX_ACL_DEFAULT = 2,
     TRUSTED           = 3,
     SECURITY          = 4,
+    USER_LARGE        = 254,
+    USER_PART         = 255,
 }
 
 #[sum_refinements::summand]

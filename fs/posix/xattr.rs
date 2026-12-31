@@ -35,7 +35,7 @@ use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::posix::str_hash::{self, HashTable, HashInfo};
 use crate::util::{os_str::{OsStr, OsStrExt}, vstructs::{InPlace, Unvalidated, Validated}, Printbuf};
-use crate::format::{Btree, Val};
+use crate::format::{Btree, SbFeature, Val};
 
 /// setxattr() flags - <uapi/linux/xattr.h>:
 pub const XATTR_CREATE:  i32 = 0x1;
@@ -92,6 +92,10 @@ pub fn val_u64s(name_len: usize, val_len: usize) -> usize {
     (NAME_OFFSET + name_len + val_len).div_ceil(size_of::<u64>())
 }
 
+fn fits(name_len: usize, val_len: usize) -> bool {
+    BKEY_U64S + val_u64s(name_len, val_len) <= u8::MAX as usize
+}
+
 /// The VFS's names for the types: a prefix, or for a POSIX ACL - whose
 /// handler has a name, not a prefix - the whole name.
 const TYPE_NAMES: [(&str, XattrType); 5] = [
@@ -130,7 +134,11 @@ impl<S: InPlace> Xattr<S> {
 impl Xattr<Validated> {
     /// What it's hashed and looked up by.
     fn key(&self) -> (XattrType, &[u8]) {
-        (self.ty(), self.name())
+        let ty = match self.ty() {
+            XattrType::USER_LARGE => XattrType::USER,
+            ty => ty,
+        };
+        (ty, self.name())
     }
 }
 
@@ -147,7 +155,7 @@ impl Xattr {
     {
         let val = val.into_iter();
         let val_len = val.clone().count();
-        (BKEY_U64S + val_u64s(name.len(), val_len) <= u8::MAX as usize).then(|| {
+        fits(name.len(), val_len).then(|| {
             let head = XattrWhole {
                 v:                Val { __nothing: [] },
                 x_type:           ty.0 as u8,
@@ -210,6 +218,13 @@ impl crate::btree::bkey::BkeyOps for Xattr {
 
         // within the value, by the size checked above
         let name = x.name().unwrap_or_else(|p| p.have);
+        if matches!(x.ty(), XattrType::USER_LARGE | XattrType::USER_PART) {
+            bkey_fsck_err_on!(v, !v.fs.feature(SbFeature::large_xattrs), xattr_invalid_type,
+                              "large xattr without filesystem feature")?;
+            let data = x.value().unwrap_or_else(|p| p.have);
+            bkey_fsck_err_on!(v, !large::valid(x.ty(), name, data), xattr_val_size_too_big,
+                              "malformed large xattr record")?;
+        }
         bkey_fsck_err_on!(v, name.contains(&0), xattr_name_invalid_chars,
                           "xattr name has invalid characters")
     }
@@ -219,6 +234,8 @@ impl crate::btree::bkey::BkeyOps for Xattr {
         to_text(out, k)
     }
 }
+
+pub(super) mod large;
 
 // ── Get and set ──────────────────────────────────────────────────────────
 
@@ -234,7 +251,12 @@ pub fn get_trans(
     buffer: Option<&mut [u8]>,
 ) -> Result<usize, BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
-    let k = lookup(t, &mut iter, inode, inum, ty, name, BtreeIterFlags::empty())?;
+    let hash_info = str_hash::hash_info_init(t.fs(), inode)?;
+    let k = str_hash::lookup::<Xattrs>(t, &mut iter, &hash_info, inum,
+                                       &XattrKey { ty, name }, BtreeIterFlags::empty())?;
+    if k.v().ty() == XattrType::USER_LARGE {
+        return large::read(t, &hash_info, inum, name, value(k), buffer);
+    }
     copy_out(buffer, value(k))
 }
 
@@ -316,9 +338,25 @@ pub fn set_trans(
 
     let hash_info = str_hash::hash_info_init(fs, inode)?;
 
+    if ty == XattrType::USER && fs.feature(SbFeature::large_xattrs) {
+        return large::update(t, inum, &hash_info, name, value, flags);
+    }
+
+    set_single(t, inum, &hash_info, name, value, ty, flags)
+}
+
+fn set_single(
+    t:         &TransAttempt<'_>,
+    inum:      SubvolInum,
+    hash_info: &HashInfo<'_>,
+    name:      &OsStr,
+    value:     Option<&[u8]>,
+    ty:        XattrType,
+    flags:     i32,
+) -> Result<(), BchError> {
     let ret = match value {
-        Some(value) => set_key(t, inum, &hash_info, name, value, ty, flags),
-        None        => str_hash::delete::<Xattrs>(t, &hash_info, inum, &XattrKey { ty, name }),
+        Some(value) => set_key(t, inum, hash_info, name, value, ty, flags),
+        None        => str_hash::delete::<Xattrs>(t, hash_info, inum, &XattrKey { ty, name }),
     };
 
     match ret.found()? {
@@ -387,7 +425,10 @@ pub fn listxattr(v: &InodeInfo, list_prefix: impl Fn(XattrType) -> Option<&'stat
                 return Ok(());
             };
             let x = k.v();
-            match list_prefix(x.ty()) {
+            if x.ty() == XattrType::USER_PART {
+                return Ok(());
+            }
+            match list_prefix(x.key().0) {
                 Some(prefix) => buf.emit(prefix, x.name()),
                 None         => Ok(()),
             }

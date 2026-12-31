@@ -22,11 +22,11 @@ use crate::posix::inode_format::BCACHEFS_ROOT_INO;
 use crate::posix::str_hash::HashInfo;
 use crate::posix::xattr_format::Xattr;
 use crate::posix::check::{InodeWalker, SnapshotsSeen};
-use crate::errcode::BchError;
+use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::init::progress::Progress;
 use crate::snapshots::snapshot;
-use crate::posix::xattr::Xattrs;
+use crate::posix::xattr::{large, Xattrs};
 use crate::fsck_err_on;
 use crate::posix::{inode, str_hash};
 use crate::format::Btree;
@@ -92,6 +92,11 @@ fn check_xattr<'t>(
         // initialized from them - stale:
         st.inode.invalidate();
         return Err(e);
+    }
+
+    if let Some(x) = k.arm::<Xattr>() && !large::consistent(t, &st.hash_info, x)? {
+        fs.log().err(crate::message!("inconsistent large xattr at {}", k.k.p));
+        return Err(fs.err(Errcode::shutdown_with_errors_unfixed));
     }
 
     Ok(())
